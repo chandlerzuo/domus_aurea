@@ -97,3 +97,17 @@ def test_player_page_lists_results_with_each_partner(tmp_path):
     assert by[(True, "AI abcd1234")]["games"] == 1 and by[(True, "AI abcd1234")]["avg"] == -2.0
     assert [p["name"] for p in s.player("Ann", False)["partners"]][0] == "Bo"       # most games first
     assert s.player("nobody", False)["partners"] == []
+
+
+def test_pair_ranking(tmp_path):
+    s = Store(tmp_path / "g.db")
+    for k in range(2):      # Ann + Bo win twice; Ann + the AI lose once
+        s.save_deal(record(["Ann", "ai", "Bo", "ai3"], ["human", "ppo+", "human", "ppo+"], [0, 1, 2, 3], 0, 3, deal_no=k))
+    s.save_deal(record(["Ann", "ai", "x", "ai3"], ["human", "ppo+", "ppo+", "ppo+"], [1, 0, 3, 2], 1, 2, deal_no=5))
+    pairs = s.pairs(min_games=1)
+    names = [[p["name"] for p in r["players"]] for r in pairs]
+    assert names[0] == ["Bo", "Ann"] or names[0] == ["Ann", "Bo"]
+    assert pairs[0]["games"] == 2 and pairs[0]["avg"] == 3.0 and pairs[0]["wins"] == 1.0 and pairs[0]["rank"] == 1
+    assert any(set(n) == {"Ann", "AI abcd1234"} and r["avg"] == -2.0 for n, r in zip(names, pairs))
+    assert not any(all(p["ai"] for p in r["players"]) for r in pairs)       # two AIs together are not listed
+    assert s.pairs(min_games=3) == []

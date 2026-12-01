@@ -82,6 +82,23 @@ class Store:
         return [{"rank": i + 1, "ai": bool(r[0]), "name": r[1], "games": r[2], "avg": round(r[3], 3),
                  "places": [round(r[4 + k] / r[2], 4) for k in range(4)], "model": r[8]} for i, r in enumerate(rows)]
 
+    def pairs(self, days: float = 7, limit: int = 10, min_games: int = 5, now: float | None = None) -> list[dict]:
+        """Partnerships (at least one human) of the last `days` days by the average points their team got per deal. A pair is
+        the same two players in any seats; `avg` is the team's levels gained (negative when it lost)."""
+        since = (time.time() if now is None else now) - days * 86400
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT p.ai, p.name, q.ai, q.name, p.points FROM placements p JOIN placements q "
+                "ON q.deal_id = p.deal_id AND q.seat = p.seat + 2 WHERE p.seat < 2 AND p.finished >= ? AND (p.ai = 0 OR q.ai = 0)",
+                (since,)).fetchall()
+        agg: dict[tuple, list[int]] = {}
+        for a_ai, a, b_ai, b, pts in rows:
+            agg.setdefault(tuple(sorted([(a_ai, a), (b_ai, b)], key=lambda x: (x[0], x[1]))), []).append(pts)
+        out = [{"players": [{"ai": bool(ai), "name": n} for ai, n in k], "games": len(v), "avg": round(sum(v) / len(v), 3),
+                "wins": round(sum(1 for x in v if x > 0) / len(v), 4)} for k, v in agg.items() if len(v) >= min_games]
+        out.sort(key=lambda r: (-r["avg"], -r["games"], r["players"][0]["name"], r["players"][1]["name"]))
+        return [dict(r, rank=i + 1) for i, r in enumerate(out[:limit])]
+
     def player(self, name: str, ai: bool, limit: int = 100, now: float | None = None) -> dict:
         """History of one player: totals, the last 7 days, a per-day summary, results with each partner and the most recent deals."""
         now = time.time() if now is None else now

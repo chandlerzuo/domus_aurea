@@ -102,7 +102,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "recent": lobby.store.deals(limit=20)})
         if parts == ["api", "leaderboard"] and method == "GET":
             return self._json(200, {"days": 7, "min_games": LEADERBOARD_MIN_GAMES,
-                                    "players": lobby.store.leaderboard(days=7, limit=10, min_games=LEADERBOARD_MIN_GAMES)})
+                                    "players": lobby.store.leaderboard(days=7, limit=10, min_games=LEADERBOARD_MIN_GAMES),
+                                    "pairs": lobby.store.pairs(days=7, limit=10, min_games=LEADERBOARD_MIN_GAMES)})
         if parts == ["api", "player"] and method == "GET":
             name = query.get("name", "")
             if not name or len(name) > 80:

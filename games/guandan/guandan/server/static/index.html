@@ -98,6 +98,8 @@
   <h3>排行榜 <span class="meta" id="boardNote">（近 7 天，按每局平均得分）</span></h3>
   <table class="list" id="boardTable"><thead><tr><th>名次</th><th>玩家</th><th>局数</th><th>平均得分</th><th>头游</th><th>二游</th><th>三游</th><th>末游</th></tr></thead>
     <tbody id="board"></tbody></table>
+  <h3>搭档组合 <span class="meta">（近 7 天，按两人一队的每局平均得分；至少与一位真人）</span></h3>
+  <table class="list"><thead><tr><th>名次</th><th>搭档</th><th>局数</th><th>平均得分</th><th>胜率</th></tr></thead><tbody id="pairs"></tbody></table>
   <h3>牌桌</h3>
   <div class="tables" id="tables"></div>
   <h3>最近的牌局</h3>
@@ -409,7 +411,33 @@ const pct = x => (100 * x).toFixed(1) + "%";
 const signed = x => (x > 0 ? "+" : "") + x.toFixed(2);
 const playerHash = (ai, name) => `player-${ai ? 1 : 0}-${encodeURIComponent(name)}`;
 
+function renderPairs(pairs) {
+  const tb = $("pairs");
+  tb.replaceChildren();
+  if (!pairs.length) {
+    const tr = document.createElement("tr");
+    const td = text("td", "还没有搭档组合满足条件。");
+    td.colSpan = 5;
+    tr.append(td);
+    tb.append(tr);
+    return;
+  }
+  for (const p of pairs) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    p.players.forEach((x, i) => {
+      if (i) td.append(" + ");
+      const a = text("a", x.name);
+      a.onclick = () => window.open("#" + playerHash(x.ai, x.name), "_blank");
+      td.append(a);
+    });
+    tr.append(text("td", p.rank), td, text("td", p.games), text("td", signed(p.avg)), text("td", pct(p.wins)));
+    tb.append(tr);
+  }
+}
+
 function renderBoard(data) {
+  renderPairs(data.pairs || []);
   $("boardNote").textContent = `（近 ${data.days} 天，按每局平均得分；至少 ${data.min_games} 局才上榜；AI 按版本计）`;
   const tb = $("board");
   tb.replaceChildren();
