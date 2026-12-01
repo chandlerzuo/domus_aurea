@@ -95,8 +95,8 @@ def sample_world(obs: dict, rng: np.random.Generator, version: int, bel: np.ndar
         [(s, _tuple(m)) for s, m in history], [[int(c) for c in p] for p in obs["played"]], version)
 
 
-def rollout(sims: list, actor, version: int, rng: np.random.Generator) -> None:
-    """Play every deal to the end with the policy (greedy), all together."""
+def rollout(sims: list, actor, version: int, rng: np.random.Generator, greedy: bool = True) -> None:
+    """Play every deal to the end with the policy (greedy unless `greedy` is False), all together."""
     live = sims
     while True:
         nxt = []
@@ -111,7 +111,7 @@ def rollout(sims: list, actor, version: int, rng: np.random.Generator) -> None:
         S, A, n = core.batch_encode(live, version)
         with torch.no_grad():
             logits, _ = fast.policy_logits(actor, S, A, n)
-        idx, _, _ = fast.sample_rows(logits, n, rng, greedy=True)
+        idx, _, _ = fast.sample_rows(logits, n, rng, greedy=greedy)
         core.batch_play(live, [int(i) for i in idx])
 
 

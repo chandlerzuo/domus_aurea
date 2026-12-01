@@ -49,8 +49,11 @@ if __name__ == "__main__":
     ap.add_argument("--p-partner", type=float, default=0.0, help="share of deals where the learner plays one seat and its partner is the heuristic, a scripted style or an older network")
     ap.add_argument("--shape-team", type=float, default=0.0, help="levels per set of difference in the team's progress (all four hands; potential-based)")
     ap.add_argument("--guesser", default="", help="a hidden-hand guesser file (rl/belief.py) to feed into the policy")
+    ap.add_argument("--peek", action="store_true", help="train an oracle actor that also sees a noisy peek at the hidden hands (needs --peek-guesser)")
+    ap.add_argument("--peek-guesser", default="", help="guesser file the peek is blended with (runs/belief/b2.pt, or a policy file with a guesser)")
+    ap.add_argument("--peek-lams", nargs="*", type=float, default=[0.0, 0.25, 0.5, 0.75, 1.0], help="per-deal share of the truth in the peek, drawn uniformly")
     a = ap.parse_args()
-    cfg = PPOConfig(guesser=a.guesser, p_partner=a.p_partner, shape_team=a.shape_team, shape_sets=a.shape_sets, shape_left=a.shape_left, race_coef=a.race_coef, widen_hidden=a.widen_hidden, max_snapshots=a.max_snapshots, style_coef=a.style_coef, shape_first=a.shape_first, shape_bomb=a.shape_bomb, p_style=a.p_style, styles=a.styles, p_runout=a.p_runout, p_endgame=a.p_endgame, match_bonus=a.match_bonus, league=a.league, p_heuristic=a.p_heuristic, p_dmc=a.p_dmc, p_snapshot=a.p_snapshot, workers=a.workers, lr=a.lr, entropy=a.entropy, device=a.device, seed=a.seed, version=a.version,
+    cfg = PPOConfig(peek=a.peek, peek_guesser=a.peek_guesser, peek_lams=a.peek_lams, guesser=a.guesser, p_partner=a.p_partner, shape_team=a.shape_team, shape_sets=a.shape_sets, shape_left=a.shape_left, race_coef=a.race_coef, widen_hidden=a.widen_hidden, max_snapshots=a.max_snapshots, style_coef=a.style_coef, shape_first=a.shape_first, shape_bomb=a.shape_bomb, p_style=a.p_style, styles=a.styles, p_runout=a.p_runout, p_endgame=a.p_endgame, match_bonus=a.match_bonus, league=a.league, p_heuristic=a.p_heuristic, p_dmc=a.p_dmc, p_snapshot=a.p_snapshot, workers=a.workers, lr=a.lr, entropy=a.entropy, device=a.device, seed=a.seed, version=a.version,
                     steps_per_update=a.steps_per_update, tables_per_worker=a.tables, epochs=a.epochs,
                     queue_per_worker=a.queue)
     train(cfg, a.bc_deals, a.ppo_deals, a.out, resume=a.resume, init=a.init)

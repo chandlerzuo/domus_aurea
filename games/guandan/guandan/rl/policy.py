@@ -26,6 +26,7 @@ from ..agents import Agent
 from .features import ACTION_DIM, CARD_DIM, STATE_DIM, action_dim, card_vec, encode_actions, encode_state, state_dim
 
 ORACLE_DIM = 3 * CARD_DIM
+PEEK_DIM = ORACLE_DIM + 1   # an oracle actor's extra input: its noisy view of the other three hands + how reliable the view is
 N_STYLES = 24   # opponent identities the style head can name: 0 self, 1 heuristic, 2 dmc, 3-11 scripted styles, 12 runout, 13+ league members
 DEFAULT_POLICY = Path(__file__).resolve().parents[2] / "runs" / "ppo" / "model.pt"
 
@@ -43,14 +44,17 @@ class GuessLinear(nn.Linear):
     receives the guesser's probabilities for the other three players' hands: the policy chooses its move *with* its best guess of
     who holds what in view, partner included."""
 
-    def __init__(self, in_features: int, out_features: int, guesser=None):
-        super().__init__(in_features + (ORACLE_DIM if guesser is not None else 0), out_features)
+    def __init__(self, in_features: int, out_features: int, guesser=None, peek_dim: int = 0):
+        super().__init__(in_features + (ORACLE_DIM if guesser is not None else 0) + peek_dim, out_features)
         self.guesser = guesser
+        self.peek_dim = peek_dim
         if guesser is not None:
             for p in guesser.parameters():
                 p.requires_grad_(False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.peek_dim:                               # the last `peek_dim` columns are a quantized peek at the hidden hands (0..255)
+            x = torch.cat([x[..., :-self.peek_dim], x[..., -self.peek_dim:] / 255.0], -1)
         if self.guesser is not None:
             with torch.no_grad():
                 g = torch.sigmoid(self.guesser.eval()(x))
@@ -59,11 +63,13 @@ class GuessLinear(nn.Linear):
 
 
 class Actor(nn.Module):
-    def __init__(self, hidden: int = 512, version: int = 1, guesser=None):
+    def __init__(self, hidden: int = 512, version: int = 1, guesser=None, peek: bool = False):
         super().__init__()
         self.hidden, self.version = hidden, version
+        self.peek_dim = PEEK_DIM if peek else 0
+        assert not (peek and guesser is not None), "an oracle actor does not also take a guesser"
         assert guesser is None or guesser.version == version, "the guesser must read the same features as the policy"
-        self.state = nn.Sequential(GuessLinear(state_dim(version), hidden, guesser), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU())
+        self.state = nn.Sequential(GuessLinear(state_dim(version), hidden, guesser, self.peek_dim), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU())
         self.action = nn.Sequential(nn.Linear(action_dim(version), 256), nn.ReLU())
         self.score = nn.Sequential(nn.Linear(hidden + 256, 256), nn.ReLU(), nn.Linear(256, 1))
         self.belief = nn.Linear(hidden, ORACLE_DIM)
@@ -92,12 +98,13 @@ class Critic(nn.Module):
     def __init__(self, hidden: int = 512, version: int = 1):
         super().__init__()
         self.version = version
+        self.sdim = state_dim(version)
         self.net = nn.Sequential(nn.Linear(state_dim(version) + ORACLE_DIM, hidden), nn.ReLU(),
                                  nn.Linear(hidden, hidden), nn.ReLU(),
                                  nn.Linear(hidden, 256), nn.ReLU(), nn.Linear(256, 1))
 
     def forward(self, s: torch.Tensor, o: torch.Tensor) -> torch.Tensor:
-        return self.net(torch.cat([s, o], -1)).squeeze(-1)
+        return self.net(torch.cat([s[..., :self.sdim], o], -1)).squeeze(-1)   # an oracle actor's state has peek columns after the state
 
 
 def widen_policy(actor: Actor, critic: Critic, version: int) -> tuple[Actor, Critic]:
@@ -185,6 +192,44 @@ def add_guesser(actor: Actor, critic: Critic, guesser) -> tuple[Actor, Critic]:
     return na.eval() if not actor.training else na, critic
 
 
+def add_peek(actor: Actor, critic: Critic) -> tuple[Actor, Critic]:
+    """The same policy as an oracle actor: its first layer also reads PEEK_DIM columns (see `make_peek`), starting at zero weight,
+    so it plays exactly as before until training learns to use them."""
+    assert actor.state[0].guesser is None and not actor.peek_dim
+    na = Actor(actor.hidden, actor.version, None, peek=True)
+    sd, new = actor.state_dict(), na.state_dict()
+    for k, v in sd.items():
+        if k == "state.0.weight":
+            w = torch.zeros_like(new[k])
+            w[:, :v.shape[1]] = v
+            new[k] = w
+        else:
+            new[k] = v.clone()
+    na.load_state_dict(new)
+    return na.eval() if not actor.training else na, critic
+
+
+def load_guesser(path: str | Path):
+    """A frozen hidden-hand guesser from a rl/belief.py file, or the one inside a policy file that has one."""
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    if "actor" in ck:
+        g = load_policy(path).state[0].guesser
+        assert g is not None, f"{path} has no guesser"
+        return g.eval()
+    from .belief import load_belief
+    return load_belief(path)
+
+
+def make_peek(S: np.ndarray, O: np.ndarray, lam: np.ndarray, guesser) -> np.ndarray:
+    """(B, PEEK_DIM) uint8 peek for each state S (B, state): lam * the true hidden hands O (B, 324) + (1 - lam) * the guesser's
+    probabilities, scaled to 0..255, then lam itself. lam 0 is a fair guess, 1 sees every card."""
+    with torch.no_grad():
+        g = torch.sigmoid(guesser.eval()(torch.from_numpy(S).float())).numpy()
+    lam = lam.astype(np.float32)[:, None]
+    p = lam * O.astype(np.float32) + (1 - lam) * g
+    return np.concatenate([np.rint(p * 255), np.rint(lam * 255)], 1).astype(np.uint8)
+
+
 def padded_log_probs(logits: torch.Tensor, seg: torch.Tensor, pos: torch.Tensor, batch: int, width: int):
     """Flat per-move logits -> (batch, width) log-probabilities; padding gets probability 0."""
     pad = logits.new_full((batch, width), -1e9)
@@ -198,6 +243,8 @@ def save_policy(actor: Actor, critic: Critic, path: str | Path, **extra) -> None
     cpu = lambda m: {k: v.detach().cpu() for k, v in m.state_dict().items()}
     g = actor.state[0].guesser
     cfg = {} if g is None else {"guesser": {"hidden": g.hidden, "version": g.version, "layers": g.layers}}   # the guesser's weights are in "actor"
+    if actor.peek_dim:
+        cfg["peek"] = True
     torch.save({"hidden": actor.hidden, "version": actor.version, "actor": cpu(actor), "critic": cpu(critic), **cfg, **extra}, tmp)
     os.replace(tmp, path)  # actors may be reading the file
 
@@ -209,7 +256,7 @@ def load_policy(path: str | Path, device: str = "cpu", critic: bool = False):
     if "guesser" in ckpt:
         from .belief import BeliefNet
         guesser = BeliefNet(ckpt["guesser"]["hidden"], ckpt["guesser"]["version"], ckpt["guesser"]["layers"])
-    actor = Actor(ckpt["hidden"], version, guesser)
+    actor = Actor(ckpt["hidden"], version, guesser, peek=bool(ckpt.get("peek")))
     res = actor.load_state_dict(state_of(ckpt, "actor"), strict=False)
     assert not [k for k in res.missing_keys if not k.startswith(("style.", "race."))] and not res.unexpected_keys, res   # older files have no style head
     actor = actor.to(device).eval()

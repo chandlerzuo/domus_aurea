@@ -16,7 +16,7 @@ from ..agents import HeuristicAgent, make_style
 from ..cards import ACE
 from ..combos import move_from_tuple
 from ..game import Match, team
-from .policy import padded_log_probs
+from .policy import make_peek, padded_log_probs
 
 try:
     import guandan_core as core
@@ -85,7 +85,7 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
                lam: float, reward_scale: float, width: int = 64, version: int = 1, match_bonus: float = 0.0,
                p_endgame: float = 0.0, p_runout: float = 0.0, shape_first: float = 0.0,
                shape_bomb: float = 0.0, shape_sets: float = 0.0, shape_left: float = 0.0, want_race: bool = False,
-               partners=None, p_partner: float = 0.0, shape_team: float = 0.0) -> dict:
+               partners=None, p_partner: float = 0.0, shape_team: float = 0.0, peek_guesser=None, peek_lams=(1.0,)) -> dict:
     """`learner` = (actor, critic); `opponents` = callable(rng) -> ("self"|"heuristic"|"dmc"|"snapshot", net or None).
 
     mode "bc": the heuristic plays all four seats and its choices are recorded (imitation data).
@@ -111,6 +111,8 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
     `shape_team` pays that many levels per set of difference in the team's progress, measured with all four hands: the potential is
     (the opponents' sets) - (own sets + partner's sets), so helping the partner out, and holding the opponents back, is rewarded as
     well as emptying your own hand. Potential-based (zero when the deal ends), so it does not change the best play.
+    An oracle learner (`actor.peek_dim` > 0) also sees, at every decision, `lam` * the true hidden hands + (1 - lam) * the
+    `peek_guesser`'s guess (policy.make_peek); each deal draws its `lam` from `peek_lams`.
     """
     from .dmc import random_match
 
@@ -138,7 +140,7 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
             else:
                 ctrl.append("learn")
         return {"rs": rs_from_deal(d), "ctrl": ctrl, "agents": agents, "me": 1 - team(h), "kind": "runout",
-                "match_team": None, "net": None, "label": 12, "trajs": [_Traj() for _ in range(4)]}
+                "match_team": None, "net": None, "label": 12, "lam": float(rng.choice(peek_lams)), "trajs": [_Traj() for _ in range(4)]}
 
     def _new_table():
         if mode == "ppo" and rng.random() < p_runout:
@@ -192,7 +194,7 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
         ends = m.level_team is not None and m.team_levels[m.level_team] == ACE   # a win by this team with up >= 2 ends the match
         return {"rs": rs, "ctrl": ctrl, "agents": agents, "me": me, "kind": kind,
                 "match_team": m.level_team if ends else None,
-                "net": net, "pnet": pnet, "label": label, "trajs": [_Traj() for _ in range(4)]}
+                "net": net, "pnet": pnet, "label": label, "lam": float(rng.choice(peek_lams)), "trajs": [_Traj() for _ in range(4)]}
 
     def finish(t: dict) -> None:
         win, up = t["rs"].result()
@@ -268,9 +270,11 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
                 net = actor if key == "learn" else (ts[0]["pnet"] if key[0] == "psnap" else ts[0]["net"])
                 S, A, n = core.batch_encode(deals, getattr(net, "version", 1))
                 if key == "learn":
+                    O = core.batch_oracle(deals)
+                    if actor.peek_dim:
+                        S = np.concatenate([S, make_peek(S, O, np.array([t["lam"] for t in ts]), peek_guesser)], 1)
                     logits, s_t = policy_logits(actor, S, A, n)
                     idx, logp, _ = sample_rows(logits, n, rng)
-                    O = core.batch_oracle(deals)
                     v = critic(s_t, torch.from_numpy(O).float()).numpy()
                     off = np.concatenate([[0], np.cumsum(n)[:-1]])
                     for k, t in enumerate(ts):

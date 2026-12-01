@@ -34,7 +34,7 @@ from .dmc import DEFAULT_MODEL as DMC_MODEL, REWARD_SCALE, DMCAgent, _device, lo
 from . import fast as fast_rl
 from .features import encode_actions, encode_state
 from .policy import (Actor, Critic, PolicyAgent, encode_oracle, load_policy, padded_log_probs, policy_step,
-                     add_guesser, save_policy, widen_hidden, widen_policy)
+                     add_guesser, add_peek, save_policy, widen_hidden, widen_policy)
 
 torch.set_num_threads(1)
 def style_label(name: str) -> int:
@@ -75,6 +75,9 @@ class PPOConfig:
     p_partner: float = 0.0         # share of deals where the learner's partner is not a copy of itself (see fast.play_batch)
     shape_team: float = 0.0        # levels per set of difference in the team's progress, all four hands (potential-based)
     guesser: str = ""              # a rl/belief.py file to put in front of the policy (see policy.add_guesser)
+    peek: bool = False             # train an ORACLE actor: it also sees a noisy view of the hidden hands (policy.add_peek, make_peek)
+    peek_guesser: str = ""         # the guesser (a belief file or a policy file with one) whose guess the peek is blended with
+    peek_lams: list = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])   # per-deal share of the truth in the peek
     p_style: float = 0.0           # share of deals against a scripted style (see agents.STYLES), drawn from `styles`
     styles: list = field(default_factory=list)
     p_runout: float = 0.0          # share of training deals that start from a constructed "saved runout" position
@@ -100,7 +103,7 @@ _W: dict = {}
 
 def _worker_init(cfg: PPOConfig) -> None:
     torch.set_num_threads(1)
-    _W.update(cfg=cfg, actors={}, dmc=None)
+    _W.update(cfg=cfg, actors={}, dmc=None, peek_guesser=None)
 
 
 def _actor(path: str, version: int) -> Actor:
@@ -220,6 +223,9 @@ def play_task_fast(seed: int, n_deals: int, mode: str, latest: tuple[str, int], 
     cfg: PPOConfig = _W["cfg"]
     rng = np.random.default_rng(seed)
     learner = _actor(*latest) if mode == "ppo" else None
+    if cfg.peek and _W["peek_guesser"] is None:
+        from .policy import load_guesser
+        _W["peek_guesser"] = load_guesser(cfg.peek_guesser)
 
     def opponents(r: np.random.Generator):
         if cfg.p_style and cfg.styles and r.random() < cfg.p_style:
@@ -250,7 +256,8 @@ def play_task_fast(seed: int, n_deals: int, mode: str, latest: tuple[str, int], 
                               width=cfg.tables_per_worker, version=cfg.version, match_bonus=cfg.match_bonus,
                               p_endgame=cfg.p_endgame, p_runout=cfg.p_runout, shape_first=cfg.shape_first,
                               shape_bomb=cfg.shape_bomb, shape_sets=cfg.shape_sets, shape_left=cfg.shape_left,
-                              want_race=cfg.race_coef > 0, partners=partners, p_partner=cfg.p_partner, shape_team=cfg.shape_team)
+                              want_race=cfg.race_coef > 0, partners=partners, p_partner=cfg.p_partner, shape_team=cfg.shape_team,
+                              peek_guesser=_W["peek_guesser"], peek_lams=cfg.peek_lams)
 
 
 # ---- learner ----------------------------------------------------------------
@@ -391,6 +398,9 @@ def train(cfg: PPOConfig, bc_deals: int, ppo_deals: int, out: str | Path, resume
             from .belief import load_belief
             actor, critic = add_guesser(actor, critic, load_belief(cfg.guesser))
             log(f"put the hidden-hand guesser {cfg.guesser} in front of the policy (new inputs start at zero weight)")
+        if cfg.peek and not actor.peek_dim:
+            actor, critic = add_peek(actor, critic)
+            log("made it an oracle actor: it also reads a noisy peek at the hidden hands (new inputs start at zero weight)")
         if cfg.widen_hidden and cfg.widen_hidden > actor.hidden:
             actor, critic = widen_hidden(actor, critic, cfg.widen_hidden)
             cfg.hidden = cfg.widen_hidden
