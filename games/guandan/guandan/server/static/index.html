@@ -109,6 +109,8 @@
   <h2 id="pName"></h2>
   <p class="meta" id="pNote"></p>
   <table class="list"><thead><tr><th></th><th>局数</th><th>平均得分</th><th>头游</th><th>二游</th><th>三游</th><th>末游</th></tr></thead><tbody id="pStats"></tbody></table>
+  <h3>与不同队友搭档（全部）</h3>
+  <table class="list"><thead><tr><th>队友</th><th>局数</th><th>平均得分</th><th>头游</th><th>二游</th><th>三游</th><th>末游</th></tr></thead><tbody id="pPartners"></tbody></table>
   <h3>每天（近 14 天）</h3>
   <table class="list"><thead><tr><th>日期</th><th>局数</th><th>平均得分</th></tr></thead><tbody id="pDays"></tbody></table>
   <h3>最近的牌局</h3>
@@ -446,6 +448,17 @@ async function openPlayer(ai, name) {
     const tr = document.createElement("tr");
     tr.append(text("td", label), text("td", s.games), text("td", s.games ? signed(s.avg) : "-"), ...s.places.map(x => text("td", s.games ? pct(x) : "-")));
     stats.append(tr);
+  }
+  const partners = $("pPartners");
+  partners.replaceChildren();
+  for (const x of d.partners) {
+    const tr = document.createElement("tr");
+    const a = text("a", x.name);
+    a.onclick = () => window.open("#" + playerHash(x.ai, x.name), "_blank");
+    const td = document.createElement("td");
+    td.append(a);
+    tr.append(td, text("td", x.games), text("td", signed(x.avg)), ...x.places.map(v => text("td", pct(v))));
+    partners.append(tr);
   }
   const days = $("pDays");
   days.replaceChildren();

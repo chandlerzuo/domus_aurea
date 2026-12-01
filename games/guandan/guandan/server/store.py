@@ -83,7 +83,7 @@ class Store:
                  "places": [round(r[4 + k] / r[2], 4) for k in range(4)], "model": r[8]} for i, r in enumerate(rows)]
 
     def player(self, name: str, ai: bool, limit: int = 100, now: float | None = None) -> dict:
-        """History of one player: totals, the last 7 days, a per-day summary and the most recent deals."""
+        """History of one player: totals, the last 7 days, a per-day summary, results with each partner and the most recent deals."""
         now = time.time() if now is None else now
         with self.lock:
             def agg(since: float) -> dict:
@@ -96,6 +96,11 @@ class Store:
             days = self.db.execute(
                 "SELECT date(finished, 'unixepoch', 'localtime') d, COUNT(*), AVG(points) FROM placements "
                 "WHERE ai = ? AND name = ? AND finished >= ? GROUP BY d ORDER BY d DESC", (int(ai), name, now - 14 * 86400)).fetchall()
+            partners = self.db.execute(
+                "SELECT q.ai, q.name, COUNT(*), AVG(p.points), SUM(p.place = 1), SUM(p.place = 2), SUM(p.place = 3), SUM(p.place = 4) "
+                "FROM placements p JOIN placements q ON q.deal_id = p.deal_id AND q.seat = (p.seat + 2) % 4 "
+                "WHERE p.ai = ? AND p.name = ? GROUP BY q.ai, q.name ORDER BY COUNT(*) DESC, AVG(p.points) DESC, q.name",
+                (int(ai), name)).fetchall()
             mine = self.db.execute(
                 "SELECT p.deal_id, p.seat, p.finished, p.points, p.place, p.model, d.table_id, d.deal_no FROM placements p "
                 "JOIN deals d ON d.id = p.deal_id WHERE p.ai = ? AND p.name = ? ORDER BY p.finished DESC LIMIT ?",
@@ -111,7 +116,10 @@ class Store:
                           "partner": [n for s, n, a in people if s == (seat + 2) % 4],
                           "opponents": [n for s, n, a in people if s % 2 != seat % 2]})
         return {"name": name, "ai": bool(ai), "total": total, "week": week,
-                "days": [{"day": d, "games": n, "avg": round(a, 3)} for d, n, a in days], "deals": deals}
+                "days": [{"day": d, "games": n, "avg": round(a, 3)} for d, n, a in days],
+                "partners": [{"ai": bool(a), "name": n, "games": g, "avg": round(v, 3), "places": [round((r or 0) / g, 4) for r in ps]}
+                             for a, n, g, v, *ps in partners],
+                "deals": deals}
 
     def deal(self, deal_id: int) -> dict | None:
         with self.lock:

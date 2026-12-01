@@ -12,8 +12,9 @@ partner leads (jie feng).
 
 Tribute (from the second deal on): the last finisher gives their highest card
 (never a wild) to the first finisher, who returns any card of rank 10 or
-lower. If the losing team finished 3rd and 4th, both pay: the bigger tribute
-goes to the 1st finisher and the smaller to the 2nd. Holding both big jokers
+lower (never a wild either). If the losing team finished 3rd and 4th, both pay: the bigger tribute
+goes to the 1st finisher and the smaller to the 2nd; on a tie each pays the winner sitting next to them clockwise
+(seat - 1). Holding both big jokers
 between the payers cancels the tribute. The payer of the bigger tribute leads
 (the 3rd finisher on a tie); with no tribute the 1st finisher leads.
 
@@ -162,10 +163,12 @@ def tribute_card(hand: list[int], level: int) -> int:
     return max((c for c in hand if not is_wild(c, level)), key=lambda c: sort_key(c, level))
 
 
-def return_options(hand: list[int]) -> list[int]:
-    """Cards that may be returned: rank 2..10 (any card if none)."""
-    opts = [c for c in hand if ctype(c) < 52 and ctype(c) % 13 <= 8]
-    return opts or list(hand)
+def return_options(hand: list[int], level: int) -> list[int]:
+    """Cards that may be returned: rank 2..10, never a wild (the level card of hearts, e.g. the 6 of hearts when playing 6).
+    If no such card exists, any non-wild card."""
+    plain = [c for c in hand if not is_wild(c, level)]
+    opts = [c for c in plain if ctype(c) < 52 and ctype(c) % 13 <= 8]
+    return opts or plain or list(hand)
 
 
 @dataclass
@@ -229,10 +232,13 @@ class Match:
                     leader = payers[0]
                 else:
                     a, b = payers
-                    if value(ctype(cards[b]), level) > value(ctype(cards[a]), level):
+                    va, vb = value(ctype(cards[a]), level), value(ctype(cards[b]), level)
+                    if vb > va:
                         a, b = b, a
+                    elif va == vb:
+                        a, b = (a, b) if (a + 3) % 4 == first else (b, a)   # tie: each pays the winner next to them clockwise
                     pairs = [(a, first), (b, order[1])]
-                    leader = a
+                    leader = a if va != vb else payers[0]
                 for p, r in pairs:
                     hands[p].remove(cards[p])
                     hands[r].append(cards[p])
@@ -246,8 +252,8 @@ class Match:
         if t is None:
             raise ValueError("no return owed")
         d = self.deal
-        if card not in return_options(d.hands[receiver]):
-            raise ValueError("return a card of rank 10 or lower")
+        if card not in return_options(d.hands[receiver], d.level):
+            raise ValueError("return a card of rank 10 or lower that is not a wild (the level card of hearts)")
         d.hands[receiver].remove(card)
         d.hands[t.payer].append(card)
         d.hands[t.payer].sort(key=lambda c: sort_key(c, d.level))

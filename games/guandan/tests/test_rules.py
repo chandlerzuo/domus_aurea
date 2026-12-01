@@ -123,7 +123,7 @@ def test_tribute_and_return():
     (t,) = m.tributes
     assert (t.payer, t.receiver, t.card) == (3, 0, expect) and d.to_act == 3
     assert len(d.hands[0]) == 28 and len(d.hands[3]) == 26
-    card = return_options(d.hands[0])[0]
+    card = return_options(d.hands[0], d.level)[0]
     m.give_return(0, card)
     assert card in d.hands[3] and all(len(h) == 27 for h in d.hands)
 
@@ -177,3 +177,34 @@ def test_full_matches_with_agents():
 def test_heuristic_beats_random():
     r = duplicate(HeuristicAgent, RandomAgent, pairs=30)
     assert r["points_per_deal"] > 1.5
+
+
+def test_a_wild_can_never_be_given_back():
+    from guandan.cards import is_wild
+    level = 4                                                         # playing 6: the 6 of hearts is the wild
+    wild = next(c for c in range(108) if is_wild(c, level))
+    other = next(c for c in range(108) if not is_wild(c, level) and c % 54 % 13 == 4 and c % 54 < 52)   # a plain 6
+    hand = [wild, other, 100]
+    assert wild not in return_options(hand, level) and other in return_options(hand, level)
+    assert wild not in return_options([wild, 100, 101], level)        # even when nothing of rank 10 or lower is left
+    assert return_options([wild], level) == [wild]                    # unless the wild is the only card
+
+
+def test_equal_double_tributes_go_to_the_winner_clockwise_of_each_payer():
+    from guandan.game import Match
+    ace_a, ace_b = 12, 12 + 54                                        # one spade ace each, so the payers' best cards tie
+    high = [c for c in range(108) if c % 54 >= 52 or (c % 54 < 52 and c % 54 % 13 == 0)]   # jokers and the level cards (2s)
+    rest = [c for c in range(108) if c not in high and c not in (ace_a, ace_b)]
+    pool = high + rest
+    hands = [[], [ace_b], [], [ace_a]]                                # seat 1 and 3 are the payers
+    for s in (0, 2):
+        hands[s] = [pool.pop(0) for _ in range(27)]
+    for s in (1, 3):
+        hands[s] += [pool.pop() for _ in range(26)]
+    assert not any(c in high and c % 54 != 13 * 3 for s in (1, 3) for c in hands[s] if c % 54 >= 52)   # no jokers with the payers
+    m = Match(seed=0)
+    m.last_order = [0, 2, 3, 1]                                       # seats 3 and 1 finished last
+    m.new_deal(hands)
+    pairs = {(t.payer, t.receiver) for t in m.tributes}
+    assert pairs == {(1, 0), (3, 2)}                                  # clockwise is seat - 1: 1 pays 0, 3 pays 2
+    assert m.deal.to_act == 3                                         # the 3rd finisher still leads on a tie

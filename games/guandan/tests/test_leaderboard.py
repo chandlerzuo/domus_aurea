@@ -85,3 +85,15 @@ def test_ai_seats_are_listed_by_their_own_variant(tmp_path):
     assert names == {"AI abcd1234", "AI abcd1234+s99887766"}
     by = {p["name"]: p for p in s.leaderboard(min_games=1, limit=50) if p["ai"]}
     assert by["AI abcd1234"]["games"] == 12 and by["AI abcd1234+s99887766"]["games"] == 6     # two seats use v5, one the guesser
+
+
+def test_player_page_lists_results_with_each_partner(tmp_path):
+    s = Store(tmp_path / "g.db")
+    for k in range(2):      # Ann (seat 0) with human Bo (seat 2) wins twice, with the AI in seat 2 loses once
+        s.save_deal(record(["Ann", "ai", "Bo", "ai3"], ["human", "ppo+", "human", "ppo+"], [0, 1, 2, 3], 0, 3, deal_no=k))
+    s.save_deal(record(["Ann", "ai", "x", "ai3"], ["human", "ppo+", "ppo+", "ppo+"], [1, 0, 3, 2], 1, 2, deal_no=5))
+    by = {(p["ai"], p["name"]): p for p in s.player("Ann", False)["partners"]}
+    assert by[(False, "Bo")]["games"] == 2 and by[(False, "Bo")]["avg"] == 3.0 and by[(False, "Bo")]["places"] == [1.0, 0.0, 0.0, 0.0]
+    assert by[(True, "AI abcd1234")]["games"] == 1 and by[(True, "AI abcd1234")]["avg"] == -2.0
+    assert [p["name"] for p in s.player("Ann", False)["partners"]][0] == "Bo"       # most games first
+    assert s.player("nobody", False)["partners"] == []

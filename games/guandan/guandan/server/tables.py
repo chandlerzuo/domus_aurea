@@ -351,7 +351,7 @@ class Game:
             "deal_ids": list(self.deal_ids),
         }
         if as_player and phase == "return" and seat in self.waiting_on():
-            out["return_options"] = return_options(d.hands[seat])
+            out["return_options"] = return_options(d.hands[seat], d.level)
         if as_player and self.humans.get(seat) and phase == "human_turn" and d.to_act == seat:
             out["suggestions"] = suggest(d.observation(seat))
         if d.done:

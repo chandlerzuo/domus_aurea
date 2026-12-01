@@ -20,7 +20,7 @@ class Agent:
 
     def choose_return(self, hand: list[int], level: int) -> int:
         """Return the lowest card that is not part of a pair or better."""
-        opts = return_options(hand)
+        opts = return_options(hand, level)
         ranks = [ctype(c) % 13 if ctype(c) < 52 else 13 + ctype(c) for c in hand]
         count = {r: ranks.count(r) for r in ranks}
         return min(opts, key=lambda c: (count[ctype(c) % 13 if ctype(c) < 52 else 13 + ctype(c)] > 1,
