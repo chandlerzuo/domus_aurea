@@ -73,8 +73,16 @@ class PPOConfig:
     shape_bomb: float = 0.0        # extra reward (levels) per bomb a player plays (negative: keeps bombs)
     widen_hidden: int = 0          # widen the starting networks to this many hidden units (function-preserving)
     p_partner: float = 0.0         # share of deals where the learner's partner is not a copy of itself (see fast.play_batch)
+    partner_files: list = field(default_factory=list)   # policy files (e.g. a clone of a person, scripts/clone_player.py) that can be the learner's partner
+    p_partner_file: float = 0.0    # share of the not-a-copy partner deals whose partner is one of those files
     shape_team: float = 0.0        # levels per set of difference in the team's progress, all four hands (potential-based)
     guesser: str = ""              # a rl/belief.py file to put in front of the policy (see policy.add_guesser)
+    match_value: str = ""          # a W table from scripts/estimate_match_value.py: reward = change in the chance of winning the match
+    match_scale: float = 8.0
+    p_truth: float = 0.0           # share of deals whose opponents see every hand and search (search.truth_choice; slow)
+    truth_policy: str = ""         # the policy those opponents roll out with
+    truth_samples: int = 4
+    truth_topk: int = 4
     peek: bool = False             # train an ORACLE actor: it also sees a noisy view of the hidden hands (policy.add_peek, make_peek)
     peek_guesser: str = ""         # the guesser (a belief file or a policy file with one) whose guess the peek is blended with
     peek_lams: list = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75, 1.0])   # per-deal share of the truth in the peek
@@ -103,7 +111,8 @@ _W: dict = {}
 
 def _worker_init(cfg: PPOConfig) -> None:
     torch.set_num_threads(1)
-    _W.update(cfg=cfg, actors={}, dmc=None, peek_guesser=None)
+    _W.update(cfg=cfg, actors={}, dmc=None, peek_guesser=None, truth=None,
+              match_value=np.load(cfg.match_value) if cfg.match_value else None)
 
 
 def _actor(path: str, version: int) -> Actor:
@@ -223,6 +232,8 @@ def play_task_fast(seed: int, n_deals: int, mode: str, latest: tuple[str, int], 
     cfg: PPOConfig = _W["cfg"]
     rng = np.random.default_rng(seed)
     learner = _actor(*latest) if mode == "ppo" else None
+    if cfg.p_truth and _W["truth"] is None:
+        _W["truth"] = load_policy(cfg.truth_policy)
     if cfg.peek and _W["peek_guesser"] is None:
         from .policy import load_guesser
         _W["peek_guesser"] = load_guesser(cfg.peek_guesser)
@@ -244,6 +255,8 @@ def play_task_fast(seed: int, n_deals: int, mode: str, latest: tuple[str, int], 
     def partners(r: np.random.Generator):
         """Who plays with the learner when it does not play with a copy of itself: the heuristic, a scripted style, or an older network."""
         from ..agents import STYLE_NAMES
+        if cfg.partner_files and r.random() < cfg.p_partner_file:
+            return "snapshot", _actor(cfg.partner_files[int(r.integers(len(cfg.partner_files)))], 0)[0]
         u = r.random()
         if u < 0.2 or (not snapshots and u >= 0.5):
             return "heuristic", None
@@ -257,7 +270,10 @@ def play_task_fast(seed: int, n_deals: int, mode: str, latest: tuple[str, int], 
                               p_endgame=cfg.p_endgame, p_runout=cfg.p_runout, shape_first=cfg.shape_first,
                               shape_bomb=cfg.shape_bomb, shape_sets=cfg.shape_sets, shape_left=cfg.shape_left,
                               want_race=cfg.race_coef > 0, partners=partners, p_partner=cfg.p_partner, shape_team=cfg.shape_team,
-                              peek_guesser=_W["peek_guesser"], peek_lams=cfg.peek_lams)
+                              peek_guesser=_W["peek_guesser"], peek_lams=cfg.peek_lams,
+                              truth_net=_W["truth"] if mode == "ppo" else None, p_truth=cfg.p_truth,
+                              truth_samples=cfg.truth_samples, truth_topk=cfg.truth_topk,
+                              match_value=_W["match_value"] if mode == "ppo" else None, match_scale=cfg.match_scale)
 
 
 # ---- learner ----------------------------------------------------------------

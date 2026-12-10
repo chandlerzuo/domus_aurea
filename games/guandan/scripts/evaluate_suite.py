@@ -39,11 +39,18 @@ def factory(spec: str):
     torch.set_num_threads(1)
     kind, path, kw = parse(spec)
     if kind in ("ppo+", "search"):
-        from guandan.rl.policy import DEFAULT_POLICY, load_policy
+        from guandan.rl.ensemble import load_actor
+        from guandan.rl.policy import DEFAULT_POLICY
         from guandan.rl.search import SearchAgent
-        actor = load_policy(path or DEFAULT_POLICY)
+        actor = load_actor(path or str(DEFAULT_POLICY))
         bnet = None
-        if kw.get("bnet"):
+        if kw.get("cheat"):                 # cheat=LAM: sample hidden hands from lam * the TRUE hands + (1 - lam) * the guesser (an upper bound on better inference)
+            from guandan import game
+            from guandan.rl.belief import load_belief
+            from guandan.rl.cheat import CheatBelief
+            game.EXPOSE_HANDS = True
+            bnet = CheatBelief(load_belief(kw.get("bnet") or "runs/belief/b2.pt"), float(kw["cheat"]), {"all": (0, 1, 2), "partner": (1,), "opp": (0, 2)}[kw.get("slots", "all")])
+        elif kw.get("bnet"):
             from guandan.rl.belief import load_belief
             bnet = load_belief(kw["bnet"])
         if kw.get("snet"):
@@ -53,11 +60,27 @@ def factory(spec: str):
                                         margin=float(kw.get("margin", 0.0)), belief=float(kw.get("belief", 0.0)),
                                         endgame_cards=int(kw.get("eg", 0)), endgame_worlds=int(kw.get("egworlds", 128)), endgame_topk=int(kw.get("egtopk", 99)),
                                         solve_cards=int(kw.get("solve", 0)), solve_worlds=int(kw.get("sworlds", 16)),
-                                        solve_budget=int(kw.get("sbudget", 100000)), plan_sets=int(kw.get("sets", 0)), belief_net=bnet)
+                                        solve_budget=int(kw.get("sbudget", 100000)), plan_sets=int(kw.get("sets", 0)), belief_net=bnet,
+                                        lead_worlds=int(kw.get("lw", 0)), lead_topk=int(kw.get("ltk", 0)),
+                                        lik=(int(kw["lp"]), int(kw.get("lk", 12)), float(kw.get("lt", 1.0))) if kw.get("lp") else None)
     if kind in ("ppo", "ppo~", "bc"):
-        from guandan.rl.policy import DEFAULT_POLICY, PolicyAgent, load_policy
-        actor = load_policy(path or (DEFAULT_POLICY if kind != "bc" else DEFAULT_POLICY.with_name("bc.pt")))
+        from guandan.rl.ensemble import load_actor
+        from guandan.rl.policy import DEFAULT_POLICY, PolicyAgent
+        actor = load_actor(path or str(DEFAULT_POLICY if kind != "bc" else DEFAULT_POLICY.with_name("bc.pt")))
         return lambda seed: PolicyAgent(actor, seed=seed, greedy=kind != "ppo~")
+    if kind in ("lead", "follow"):          # lead:CLONE,main=PATH[,sample=1]: CLONE chooses when leading (kind "follow": when following)
+        from guandan.rl.policy import DEFAULT_POLICY, load_policy
+        from guandan.rl.variants import HybridAgent
+        special, main = load_policy(path), load_policy(kw.get("main") or DEFAULT_POLICY)
+        samp = kw.get("sample") == "1"
+        if kind == "lead":
+            return lambda seed: HybridAgent(special, main, seed, lead_greedy=not samp)
+        return lambda seed: HybridAgent(main, special, seed, follow_greedy=not samp)
+    if kind == "bombsaver":                  # bombsaver:PATH,t=12[,lead=1]: no bombs while every opponent holds more than t cards
+        from guandan.rl.policy import DEFAULT_POLICY, load_policy
+        from guandan.rl.variants import BombSaverAgent
+        actor = load_policy(path or DEFAULT_POLICY)
+        return lambda seed: BombSaverAgent(actor, int(kw.get("t", 12)), seed, keep_on_lead=kw.get("lead", "1") == "1")
     if kind == "dmc":
         from guandan.rl.dmc import DEFAULT_MODEL, DMCAgent, load_net
         net = load_net(path or DEFAULT_MODEL)

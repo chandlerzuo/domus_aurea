@@ -17,29 +17,7 @@ import numpy as np  # noqa: E402
 
 
 def truth_choice(rs, actor, rng, samples, topk, version, core, fast, search, torch):
-    """Move index for the player to act, chosen by search on the true deal."""
-    S, A, n = core.batch_encode([rs], version)
-    with torch.no_grad():
-        logits, _ = fast.policy_logits(actor, S, A, n)
-    p = torch.softmax(logits, -1).numpy()
-    order = [int(j) for j in np.argsort(-p)]
-    cand = order[:topk]
-    if len(cand) < 2:
-        return order[0]
-    sims, owner = [], []
-    for k, j in enumerate(cand):
-        for _ in range(samples):
-            c = rs.copy()
-            c.play_index(j)
-            sims.append(c)
-            owner.append(k)
-    search.rollout(sims, actor, version, rng, greedy=False)
-    me = rs.to_act % 2
-    tot = np.zeros(len(cand))
-    for c, k in zip(sims, owner):
-        win, up = c.result()
-        tot[k] += up if win == me else -up
-    return cand[int(np.argmax(tot))]
+    return search.truth_choice(rs, actor, rng, samples, topk, version)
 
 
 def chunk(args):

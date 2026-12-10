@@ -143,6 +143,12 @@ class Deal:
         return team(first), UPGRADE[self.finished.index(partner(first))]
 
     def observation(self, seat: int) -> dict:
+        obs = self._observation(seat)
+        if EXPOSE_HANDS:            # experiments only (rl/cheat.py): lets a test agent look at every hand
+            obs["true_hands"] = [list(h) for h in self.hands]
+        return obs
+
+    def _observation(self, seat: int) -> dict:
         return {
             "seat": seat, "level": self.level, "hand": list(self.hands[seat]),
             "leading": self.leading, "table": self.table, "table_seat": self.table_seat,
@@ -151,6 +157,9 @@ class Deal:
             "team_levels": self.team_levels, "level_team": self.level_team,
             "legal": self.legal() if seat == self.to_act and not self.done else [],
         }
+
+
+EXPOSE_HANDS = False
 
 
 def deal_cards(rng: np.random.Generator) -> list[list[int]]:

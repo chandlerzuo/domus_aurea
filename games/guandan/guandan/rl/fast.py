@@ -85,7 +85,8 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
                lam: float, reward_scale: float, width: int = 64, version: int = 1, match_bonus: float = 0.0,
                p_endgame: float = 0.0, p_runout: float = 0.0, shape_first: float = 0.0,
                shape_bomb: float = 0.0, shape_sets: float = 0.0, shape_left: float = 0.0, want_race: bool = False,
-               partners=None, p_partner: float = 0.0, shape_team: float = 0.0, peek_guesser=None, peek_lams=(1.0,)) -> dict:
+               partners=None, p_partner: float = 0.0, shape_team: float = 0.0, peek_guesser=None, peek_lams=(1.0,), match_value=None, match_scale: float = 8.0,
+               truth_net=None, p_truth: float = 0.0, truth_samples: int = 4, truth_topk: int = 4) -> dict:
     """`learner` = (actor, critic); `opponents` = callable(rng) -> ("self"|"heuristic"|"dmc"|"snapshot", net or None).
 
     mode "bc": the heuristic plays all four seats and its choices are recorded (imitation data).
@@ -111,6 +112,11 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
     `shape_team` pays that many levels per set of difference in the team's progress, measured with all four hands: the potential is
     (the opponents' sets) - (own sets + partner's sets), so helping the partner out, and holding the opponents back, is rewarded as
     well as emptying your own hand. Potential-based (zero when the deal ends), so it does not change the best play.
+    `match_value` (W[a, b, lt] = P(team 0 wins the match), scripts/estimate_match_value.py): the reward of a deal is `match_scale` x the
+    change in the player's team's chance of winning the MATCH, from the level state before the deal to the one after it, instead of
+    the levels gained (the real aim is to win matches; levels near the top count for less, and the deal that ends a match counts fully).
+    `truth_net` and `p_truth`: in that share of deals the opposing team is a player that sees every hand and searches on the true deal
+    (search.truth_choice, `truth_samples` playouts for each of the `truth_topk` best moves, rolled out with `truth_net`). Slow, so rare.
     An oracle learner (`actor.peek_dim` > 0) also sees, at every decision, `lam` * the true hidden hands + (1 - lam) * the
     `peek_guesser`'s guess (policy.make_peek); each deal draws its `lam` from `peek_lams`.
     """
@@ -150,7 +156,9 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
         me = int(rng.integers(2))
         got = ("self", None) if mode == "bc" else opponents(rng)
         kind, net = got[0], got[1]
-        label = got[2] if len(got) > 2 else {"self": 0, "heuristic": 1, "dmc": 2}.get(kind, 0)
+        if mode == "ppo" and truth_net is not None and rng.random() < p_truth:
+            kind, net = "truth", None
+        label = 23 if kind == "truth" else got[2] if len(got) > 2 else {"self": 0, "heuristic": 1, "dmc": 2}.get(kind, 0)
         ctrl, agents = [], [None] * 4
         pkind = pnet = None
         partner_seat = None
@@ -171,6 +179,8 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
                     agents[s] = HeuristicAgent(seed) if pkind == "heuristic" else make_style(pkind[6:], seed)
             elif kind.startswith("self") or team(s) == me:
                 ctrl.append("learn")
+            elif kind == "truth":
+                ctrl.append("truth")
             elif kind.startswith("heuristic"):
                 ctrl.append("heur")
                 agents[s] = HeuristicAgent(seed)
@@ -191,15 +201,31 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
                     rs.play_index(fw.act(fast_observation(rs, rs.to_act)))
             if rs.done:
                 return None
+        mstate = (tuple(m.team_levels), m.level_team)
         ends = m.level_team is not None and m.team_levels[m.level_team] == ACE   # a win by this team with up >= 2 ends the match
         return {"rs": rs, "ctrl": ctrl, "agents": agents, "me": me, "kind": kind,
                 "match_team": m.level_team if ends else None,
-                "net": net, "pnet": pnet, "label": label, "lam": float(rng.choice(peek_lams)), "trajs": [_Traj() for _ in range(4)]}
+                "net": net, "pnet": pnet, "label": label, "mstate": mstate, "lam": float(rng.choice(peek_lams)), "trajs": [_Traj() for _ in range(4)]}
 
     def finish(t: dict) -> None:
         win, up = t["rs"].result()
         scores_by["bc" if mode == "bc" else t["kind"]].append(up if win == t["me"] else -up)
         worth = up + (match_bonus if (t["match_team"] == win and up >= 2) else 0.0)
+        if match_value is not None and t.get("mstate") is not None:
+            (l0, l1), lt = t["mstate"]
+            lv = [l0, l1]
+
+            def w0(levels, who):                       # P(team 0 wins the match)
+                return 0.5 * (match_value[levels[0], levels[1], 0] + match_value[levels[0], levels[1], 1]) if who is None \
+                    else float(match_value[levels[0], levels[1], who])
+            before = w0(lv, lt)
+            if lt is not None and lv[lt] == ACE and win == lt and up >= 2:
+                after = 1.0 if win == 0 else 0.0
+            else:
+                nl = list(lv)
+                nl[win] = min(ACE, nl[win] + up)
+                after = w0(nl, win)
+            worth = match_scale * (after - before) * (1 if win == 0 else -1)   # in favour of the winner of this deal
         for s, tr in enumerate(t["trajs"]):
             if not tr.S:
                 continue
@@ -256,6 +282,9 @@ def play_batch(rng: np.random.Generator, n_deals: int, mode: str, learner, oppon
             c = t["ctrl"][seat]
             if c == "heur":
                 rs.play_index(t["agents"][seat].act(fast_observation(rs, seat)))
+            elif c == "truth":
+                from .search import truth_choice
+                rs.play_index(truth_choice(rs, truth_net, rng, truth_samples, truth_topk))
             elif c == "bc":
                 i = t["agents"][seat].act(fast_observation(rs, seat))
                 tr = t["trajs"][seat]

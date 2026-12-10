@@ -39,7 +39,8 @@ def belief_probs(actor, obs: dict) -> np.ndarray:
     return pr[:, 0::2]
 
 
-def sample_world(obs: dict, rng: np.random.Generator, version: int, bel: np.ndarray | None = None, power: float = 1.0):
+def sample_world(obs: dict, rng: np.random.Generator, version: int, bel: np.ndarray | None = None, power: float = 1.0,
+                 hands_only: bool = False):
     """One possible state of the whole table consistent with what this player can see.
 
     Without `bel` the unseen cards are dealt uniformly at random. With `bel` (see `belief_probs`) each card
@@ -82,6 +83,14 @@ def sample_world(obs: dict, rng: np.random.Generator, version: int, bel: np.ndar
             cap[k] -= 1
         for k, s in enumerate(others):
             hands[s] = out[k]
+    if hands_only:
+        return hands
+    return world_from_hands(hands, obs, version)
+
+
+def world_from_hands(hands: list, obs: dict, version: int):
+    """The deal as the observer sees it, but with these hands for everybody."""
+    seat = obs["seat"]
     table, history = obs["table"], obs["history"]
     passes = 0
     if table is not None:
@@ -93,6 +102,84 @@ def sample_world(obs: dict, rng: np.random.Generator, version: int, bel: np.ndar
         hands, obs["level"], seat, tuple(obs["team_levels"]), obs["level_team"],
         None if table is None else _tuple(table), obs["table_seat"], passes, list(obs["finished"]),
         [(s, _tuple(m)) for s, m in history], [[int(c) for c in p] for p in obs["played"]], version)
+
+
+def hand_loglik(cands: list, obs: dict, actor, version: int, last_k: int) -> np.ndarray:
+    """For each candidate set of hidden hands: the log-probability, under the policy, of the other three players' last `last_k`
+    real decisions if they held those hands (replays the deal from its start in every candidate, together)."""
+    me = obs["seat"]
+    hist = obs["history"]
+    pool = len(cands)
+    ll = np.zeros(pool)
+    if not hist:
+        return ll
+    first = len(hist) - last_k
+    inits = [[sorted(list(h[s]) + [int(c) for c in obs["played"][s]]) for s in range(4)] for h in cands]
+    rss = [core.RsDeal(i, obs["level"], hist[0][0], tuple(obs["team_levels"]), obs["level_team"], version) for i in inits]
+    for t, (seat, m) in enumerate(hist):
+        kind, value, size, cards = _tuple(m)
+        if t >= first and seat != me:
+            S, A, n = core.batch_encode(rss, version)
+            with torch.no_grad():
+                logits, _ = fast.policy_logits(actor, S, A, n)
+            off = np.concatenate([[0], np.cumsum(n)[:-1]])
+            lg = logits.numpy()
+            for w, rs in enumerate(rss):
+                seg = lg[off[w]:off[w] + n[w]]
+                seg = seg - seg.max()
+                lse = np.log(np.exp(seg).sum())
+                j = next((i for i, x in enumerate(rs.legal()) if x[0] == kind and x[1] == value and x[2] == size), None)
+                ll[w] += (seg[j] - lse) if j is not None else -20.0
+        for rs in rss:
+            rs.play(kind, value, size, cards)
+    return ll
+
+
+def likelihood_hands(obs: dict, rng: np.random.Generator, actor, version: int, bel, power: float, pool: int, keep: int,
+                     last_k: int = 12, temp: float = 1.0) -> list:
+    """`keep` hidden-hand samples drawn from a pool of `pool` samples, weighted by how likely the policy finds the other three
+    players' last `last_k` real decisions if they held those hands (the plays and passes carry information about the cards).
+    temp 0 = no weighting, 1 = the plain likelihood."""
+    cands = [sample_world(obs, rng, version, bel, power, hands_only=True) for _ in range(pool)]
+    if not obs["history"] or temp <= 0:
+        return cands[:keep]
+    ll = hand_loglik(cands, obs, actor, version, last_k)
+    likelihood_hands.last_ll = ll
+    wts = np.exp(temp * (ll - ll.max()))
+    wts /= wts.sum()
+    return [cands[i] for i in rng.choice(pool, size=keep, p=wts)]
+
+
+def mcmc_hands(obs: dict, rng: np.random.Generator, actor, version: int, bel, power: float, chains: int, iters: int,
+               last_k: int = 12, beta: float = 1.0) -> list:
+    """Hidden-hand samples from chains that start at ordinary samples and then swap one card between two hidden players at a time,
+    keeping a swap when it makes the other players' last `last_k` real decisions more likely under the policy (Metropolis, inverse
+    temperature `beta`). Hand sizes never change."""
+    me = obs["seat"]
+    others = [(me + 1 + k) % 4 for k in range(3)]
+    cur = [sample_world(obs, rng, version, bel, power, hands_only=True) for _ in range(chains)]
+    if not obs["history"] or iters <= 0:
+        return cur
+    ll = hand_loglik(cur, obs, actor, version, last_k)
+    for _ in range(iters):
+        prop = []
+        for h in cur:
+            a, b = rng.choice(3, size=2, replace=False)
+            sa, sb = others[a], others[b]
+            if not h[sa] or not h[sb]:
+                prop.append(h)
+                continue
+            ca, cb = h[sa][int(rng.integers(len(h[sa])))], h[sb][int(rng.integers(len(h[sb])))]
+            g = [list(x) for x in h]
+            g[sa].remove(ca), g[sb].remove(cb)
+            g[sa].append(cb), g[sb].append(ca)
+            prop.append(g)
+        new = hand_loglik(prop, obs, actor, version, last_k)
+        acc = np.log(rng.random(chains)) < beta * (new - ll)
+        for w in range(chains):
+            if acc[w]:
+                cur[w], ll[w] = prop[w], new[w]
+    return cur
 
 
 def rollout(sims: list, actor, version: int, rng: np.random.Generator, greedy: bool = True) -> None:
@@ -115,8 +202,36 @@ def rollout(sims: list, actor, version: int, rng: np.random.Generator, greedy: b
         core.batch_play(live, [int(i) for i in idx])
 
 
+def truth_choice(rs, actor, rng: np.random.Generator, samples: int = 8, topk: int = 5, version: int | None = None) -> int:
+    """Move index for the player to act in the real deal `rs`, chosen by a player who SEES EVERY HAND: the policy's top `topk` moves
+    are each played out `samples` times with the policy (sampled) on a copy of the true deal, and the best average wins. A strong
+    oracle opponent for training and tests; far too slow to ship (tens of ms a decision)."""
+    v = actor.version if version is None else version
+    S, A, n = core.batch_encode([rs], v)
+    with torch.no_grad():
+        logits, _ = fast.policy_logits(actor, S, A, n)
+    order = [int(j) for j in np.argsort(-logits.numpy())]
+    cand = order[:topk]
+    if len(cand) < 2:
+        return order[0]
+    sims, owner = [], []
+    for k, j in enumerate(cand):
+        for _ in range(samples):
+            c = rs.copy()
+            c.play_index(j)
+            sims.append(c)
+            owner.append(k)
+    rollout(sims, actor, v, rng, greedy=False)
+    me = rs.to_act % 2
+    tot = np.zeros(len(cand))
+    for c, k in zip(sims, owner):
+        win, up = c.result()
+        tot[k] += up if win == me else -up
+    return cand[int(np.argmax(tot))]
+
+
 def search_values(actor, obs: dict, rng: np.random.Generator, worlds: int = 16, topk: int = 3,
-                  min_prob: float = 0.03, belief: float = 0.0, belief_net=None):
+                  min_prob: float = 0.03, belief: float = 0.0, belief_net=None, lik=None):
     """Candidate moves, the policy's probabilities over all legal moves, and each candidate's
     estimated result (levels for the player's team). `None` when there is only one candidate."""
     v = actor.version
@@ -128,7 +243,9 @@ def search_values(actor, obs: dict, rng: np.random.Generator, worlds: int = 16, 
     bel = None
     if belief > 0:
         if belief_net is not None:
-            if hasattr(belief_net, "cfg"):               # a sequence guesser (rl/seqbelief.py)
+            if hasattr(belief_net, "from_obs"):          # an experiment's stand-in (rl/cheat.py)
+                bel = belief_net.from_obs(obs)
+            elif hasattr(belief_net, "cfg"):               # a sequence guesser (rl/seqbelief.py)
                 from .seqbelief import belief_from_seq
                 bel = belief_from_seq(belief_net, obs)
             else:
@@ -136,7 +253,10 @@ def search_values(actor, obs: dict, rng: np.random.Generator, worlds: int = 16, 
                 bel = belief_from_net(belief_net, obs)   # the dedicated hidden-hand guesser (rl/belief.py)
         else:
             bel = belief_probs(actor, obs)
-    ws = [sample_world(obs, rng, v, bel, belief) for _ in range(worlds)]
+    if lik and lik[0] > worlds:       # (pool, last_k, temp): weight the sampled hands by how well they explain the others' recent plays
+        ws = [world_from_hands(h, obs, v) for h in likelihood_hands(obs, rng, actor, v, bel, belief, lik[0], worlds, lik[1], lik[2])]
+    else:
+        ws = [sample_world(obs, rng, v, bel, belief) for _ in range(worlds)]
     sims, owner = [], []
     for w in ws:
         for k, j in enumerate(cand):
@@ -188,10 +308,10 @@ def improved_policy(p: np.ndarray, cand: list[int], val: np.ndarray, tau: float)
 
 
 def search_choice(actor, obs: dict, rng: np.random.Generator, worlds: int = 16, topk: int = 3,
-                  min_prob: float = 0.03, margin: float = 0.0, belief: float = 0.0, belief_net=None) -> tuple[int, dict]:
+                  min_prob: float = 0.03, margin: float = 0.0, belief: float = 0.0, belief_net=None, lik=None) -> tuple[int, dict]:
     """Index into obs["legal"] and a report: candidates with their policy probability and
     estimated result (levels for the player's team)."""
-    res = search_values(actor, obs, rng, worlds, topk, min_prob, belief, belief_net)
+    res = search_values(actor, obs, rng, worlds, topk, min_prob, belief, belief_net, lik)
     if res is None:
         _, _, p = policy_step(actor, encode_state(obs, actor.version), encode_actions(obs, actor.version),
                               rng, greedy=True)
@@ -210,8 +330,11 @@ class SearchAgent(Agent):
 
     def __init__(self, actor, seed: int | None = None, worlds: int = 16, topk: int = 3, margin: float = 0.0,
                  belief: float = 0.0, endgame_cards: int = 0, endgame_worlds: int = 128, endgame_topk: int = 99,
-                 solve_cards: int = 0, solve_worlds: int = 16, solve_budget: int = 100_000, plan_sets: int = 0, belief_net=None):
+                 solve_cards: int = 0, solve_worlds: int = 16, solve_budget: int = 100_000, plan_sets: int = 0, belief_net=None,
+                 lead_worlds: int = 0, lead_topk: int = 0, lik=None):
         super().__init__(seed)
+        self.lik = lik                      # (pool, last_k, temp) or None: see likelihood_hands
+        self.lead_worlds, self.lead_topk = lead_worlds, lead_topk     # more search when LEADING a trick (0 = the ordinary numbers)
         self.actor, self.worlds, self.topk, self.margin, self.belief = actor, worlds, topk, margin, belief
         # With few cards left (all hands together), look at every legal move with many more sampled hands: the
         # hidden cards are few, so sampled worlds are close to the truth and the extra search is cheap.
@@ -240,10 +363,12 @@ class SearchAgent(Agent):
             near_done = min_sets(obs["hand"], obs["level"]) <= self.plan_sets
         if sum(obs["counts"]) <= self.endgame_cards or near_done:
             i, report = search_choice(self.actor, obs, self.rng, self.endgame_worlds, min(len(legal), self.endgame_topk), min_prob=0.0,
-                                      margin=self.margin, belief=self.belief, belief_net=self.belief_net)
+                                      margin=self.margin, belief=self.belief, belief_net=self.belief_net, lik=self.lik)
         else:
-            i, report = search_choice(self.actor, obs, self.rng, self.worlds, self.topk, margin=self.margin,
-                                      belief=self.belief, belief_net=self.belief_net)
+            lead = obs["leading"]
+            i, report = search_choice(self.actor, obs, self.rng, (self.lead_worlds or self.worlds) if lead else self.worlds,
+                                      (self.lead_topk or self.topk) if lead else self.topk, margin=self.margin,
+                                      belief=self.belief, belief_net=self.belief_net, lik=self.lik)
         if report["searched"]:
             self.info = {"search": {f"{legal[j].combo} x{len(legal[j].cards)}": {"p": pr, "value": v}
                                     for j, pr, v in report["cands"]}}

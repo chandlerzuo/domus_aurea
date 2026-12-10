@@ -47,13 +47,21 @@ if __name__ == "__main__":
     ap.add_argument("--shape-left", type=float, default=0.0, help="levels charged per set still held when the deal ends")
     ap.add_argument("--race-coef", type=float, default=0.0, help="weight of the auxiliary loss on the others' fewest-sets counts")
     ap.add_argument("--p-partner", type=float, default=0.0, help="share of deals where the learner plays one seat and its partner is the heuristic, a scripted style or an older network")
+    ap.add_argument("--partner-files", nargs="*", default=[], help="policy files that can be the learner's partner (e.g. a clone made by scripts/clone_player.py)")
+    ap.add_argument("--p-partner-file", type=float, default=0.0, help="share of the --p-partner deals whose partner is one of --partner-files")
     ap.add_argument("--shape-team", type=float, default=0.0, help="levels per set of difference in the team's progress (all four hands; potential-based)")
     ap.add_argument("--guesser", default="", help="a hidden-hand guesser file (rl/belief.py) to feed into the policy")
     ap.add_argument("--peek", action="store_true", help="train an oracle actor that also sees a noisy peek at the hidden hands (needs --peek-guesser)")
     ap.add_argument("--peek-guesser", default="", help="guesser file the peek is blended with (runs/belief/b2.pt, or a policy file with a guesser)")
     ap.add_argument("--peek-lams", nargs="*", type=float, default=[0.0, 0.25, 0.5, 0.75, 1.0], help="per-deal share of the truth in the peek, drawn uniformly")
+    ap.add_argument("--p-truth", type=float, default=0.0, help="share of deals against opponents that see every hand and search (slow)")
+    ap.add_argument("--truth-policy", default="", help="policy the all-seeing opponents roll out with")
+    ap.add_argument("--truth-samples", type=int, default=4)
+    ap.add_argument("--truth-topk", type=int, default=4)
+    ap.add_argument("--match-value", default="", help="W table (scripts/estimate_match_value.py): reward = change in the chance of winning the match")
+    ap.add_argument("--match-scale", type=float, default=8.0, help="levels of reward for a swing of 1.0 in match-win chance")
     a = ap.parse_args()
-    cfg = PPOConfig(peek=a.peek, peek_guesser=a.peek_guesser, peek_lams=a.peek_lams, guesser=a.guesser, p_partner=a.p_partner, shape_team=a.shape_team, shape_sets=a.shape_sets, shape_left=a.shape_left, race_coef=a.race_coef, widen_hidden=a.widen_hidden, max_snapshots=a.max_snapshots, style_coef=a.style_coef, shape_first=a.shape_first, shape_bomb=a.shape_bomb, p_style=a.p_style, styles=a.styles, p_runout=a.p_runout, p_endgame=a.p_endgame, match_bonus=a.match_bonus, league=a.league, p_heuristic=a.p_heuristic, p_dmc=a.p_dmc, p_snapshot=a.p_snapshot, workers=a.workers, lr=a.lr, entropy=a.entropy, device=a.device, seed=a.seed, version=a.version,
+    cfg = PPOConfig(match_value=a.match_value, match_scale=a.match_scale, p_truth=a.p_truth, truth_policy=a.truth_policy, truth_samples=a.truth_samples, truth_topk=a.truth_topk, peek=a.peek, peek_guesser=a.peek_guesser, peek_lams=a.peek_lams, guesser=a.guesser, p_partner=a.p_partner, partner_files=a.partner_files, p_partner_file=a.p_partner_file, shape_team=a.shape_team, shape_sets=a.shape_sets, shape_left=a.shape_left, race_coef=a.race_coef, widen_hidden=a.widen_hidden, max_snapshots=a.max_snapshots, style_coef=a.style_coef, shape_first=a.shape_first, shape_bomb=a.shape_bomb, p_style=a.p_style, styles=a.styles, p_runout=a.p_runout, p_endgame=a.p_endgame, match_bonus=a.match_bonus, league=a.league, p_heuristic=a.p_heuristic, p_dmc=a.p_dmc, p_snapshot=a.p_snapshot, workers=a.workers, lr=a.lr, entropy=a.entropy, device=a.device, seed=a.seed, version=a.version,
                     steps_per_update=a.steps_per_update, tables_per_worker=a.tables, epochs=a.epochs,
                     queue_per_worker=a.queue)
     train(cfg, a.bc_deals, a.ppo_deals, a.out, resume=a.resume, init=a.init)
