@@ -192,11 +192,11 @@ def test_ai_variants_are_assigned_and_recorded(monkeypatch):
         pytest.skip("no model")
     pytest.importorskip("guandan_core")
     names = T.ai_variants()
-    assert set(names) == set(T.VARIANT_FILES) and len(names) == 4        # v5, round2, team1, guess1 are all served
+    assert set(names) == set(T.VARIANT_FILES) and len(names) == 3        # v5, round2, avg1 are all served
     seen = {T.make_agent("ppo+", seed=k).variant for k in range(120)}
     assert seen == set(names)                                          # every strategy gets used
     ids = {v: T.model_id(v).split("/")[0] for v in names}
-    assert len(set(ids.values())) == 4 and all(ids[v].startswith(v + "-") for v in names if v != "v5")
+    assert len(set(ids.values())) == 3 and all(ids[v].startswith(v + "-") for v in names if v != "v5")
     import numpy as np
     from guandan.game import Deal, deal_cards
     d = Deal(deal_cards(np.random.default_rng(0)), 3, 0)

@@ -42,10 +42,9 @@ from .store import Store
 
 RUNS = Path(__file__).resolve().parents[2] / "runs"
 MODELS = {"dmc": RUNS / "dmc" / "model.pt", "ppo": RUNS / "ppo" / "model.pt"}
-# The AI strategies a `ppo+` seat can use: name -> model file. "v5" is the first one deployed; the rest are other trained versions. Every AI
+# The AI strategies a `ppo+` seat can use: name -> model file. "v5" is the first one deployed; "avg1" is the average of the team1 and guess1 lines (guess1 + combo1 weights, int8). Every AI
 # seat picks one of them at random when it is added, so live games compare them (the ranking lists them separately, scripts/human_vs_ai.py).
-VARIANT_FILES = {"v5": RUNS / "ppo" / "model.pt", "round2": RUNS / "ppo" / "round2.pt",
-                 "team1": RUNS / "ppo" / "team1.pt", "guess1": RUNS / "ppo" / "guess1.pt"}
+VARIANT_FILES = {"v5": RUNS / "ppo" / "model.pt", "round2": RUNS / "ppo" / "round2.pt", "avg1": RUNS / "ppo" / "avg1.pt"}
 SEARCH_WORLDS = int(os.environ.get("GUANDAN_SEARCH_WORLDS", "32"))
 SEARCH_TOPK = int(os.environ.get("GUANDAN_SEARCH_TOPK", "4"))
 SEARCH_MARGIN = float(os.environ.get("GUANDAN_SEARCH_MARGIN", "0.0"))
